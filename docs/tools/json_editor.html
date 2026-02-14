@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Crest JSON Editor</title>
+    <style>
+      body { margin: 0; font-family: sans-serif; background: #f8fafc; color: #0f172a; }
+      header { padding: 12px; border-bottom: 1px solid #cbd5e1; background: #fff; }
+      main { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; padding: 12px; }
+      .panel { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; }
+      .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+      input, select, textarea, button { font: inherit; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      th, td { border-bottom: 1px solid #e2e8f0; text-align: left; padding: 6px; }
+      tr.active { background: #ecfeff; }
+      .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+      .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+      .form-grid label { display: grid; gap: 4px; font-size: 13px; }
+      .wide { grid-column: 1 / -1; }
+      .status { font-size: 12px; margin-top: 8px; white-space: pre-wrap; }
+      @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1 style="margin:0 0 6px; font-size:20px">Crest problems.json Editor（オフライン）</h1>
+      <div class="toolbar">
+        <input type="file" id="file-input" accept="application/json,.json" />
+        <button id="new-item" type="button">新規追加</button>
+        <button id="validate" type="button">検証</button>
+        <button id="export" type="button">problems.json を保存</button>
+      </div>
+      <div id="status" class="status">problems.json を読み込んでください。</div>
+    </header>
+
+    <main>
+      <section class="panel">
+        <h2 style="margin-top:0">一覧</h2>
+        <div class="filters">
+          <input id="filter-query" placeholder="検索(id/title)" />
+          <input id="filter-university" placeholder="大学" />
+          <input id="filter-subject" placeholder="教科" />
+          <input id="filter-tag" placeholder="タグ" />
+          <input id="filter-year" placeholder="年度" />
+        </div>
+        <table>
+          <thead>
+            <tr><th>id</th><th>大学</th><th>教科</th><th>年</th><th>難度</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </section>
+
+      <section class="panel">
+        <h2 style="margin-top:0">編集フォーム</h2>
+        <form id="editor-form" class="form-grid">
+          <label class="wide">id<input name="id" required /></label>
+          <label>university<input name="university" required /></label>
+          <label>group<input name="group" required /></label>
+          <label>subject<input name="subject" required /></label>
+          <label>year<input name="year" type="number" required /></label>
+          <label>section<input name="section" required /></label>
+          <label class="wide">title<input name="title" required /></label>
+          <label class="wide">tags (カンマ区切り)<input name="tags" /></label>
+          <label>difficulty<input name="difficulty" type="number" min="1" max="5" required /></label>
+          <label>timeMin<input name="timeMin" type="number" min="1" required /></label>
+          <label>source.label<input name="sourceLabel" required /></label>
+          <label class="wide">source.url<input name="sourceUrl" required /></label>
+          <label>sheet.type<input name="sheetType" value="html" /></label>
+          <label>sheet.path<input name="sheetPath" value="" /></label>
+          <div class="wide toolbar">
+            <button type="submit">更新</button>
+            <button type="button" id="delete-item">削除</button>
+            <button type="button" id="regenerate-id">ID自動生成</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <script>
+      const state = { items: [], selectedIndex: -1 };
+      const rowsEl = document.getElementById('rows');
+      const statusEl = document.getElementById('status');
+      const formEl = document.getElementById('editor-form');
+
+      const filters = {
+        query: document.getElementById('filter-query'),
+        university: document.getElementById('filter-university'),
+        subject: document.getElementById('filter-subject'),
+        tag: document.getElementById('filter-tag'),
+        year: document.getElementById('filter-year'),
+      };
+
+      document.getElementById('file-input').addEventListener('change', onFileLoad);
+      document.getElementById('new-item').addEventListener('click', createNewItem);
+      document.getElementById('validate').addEventListener('click', () => showValidation(validateAll(state.items)));
+      document.getElementById('export').addEventListener('click', exportJson);
+      document.getElementById('delete-item').addEventListener('click', deleteCurrent);
+      document.getElementById('regenerate-id').addEventListener('click', regenerateId);
+      formEl.addEventListener('submit', saveCurrent);
+      Object.values(filters).forEach((el) => el.addEventListener('input', renderList));
+
+      function onFileLoad(event) {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(String(reader.result));
+            if (!Array.isArray(parsed)) throw new Error('配列形式ではありません');
+            state.items = parsed;
+            state.selectedIndex = parsed.length ? 0 : -1;
+            renderList();
+            loadForm();
+            statusEl.textContent = `${parsed.length} 件読み込みました。`;
+          } catch (err) {
+            statusEl.textContent = `読み込み失敗: ${err.message}`;
+          }
+        };
+        reader.readAsText(file, 'utf-8');
+      }
+
+      function currentFiltered() {
+        return state.items
+          .map((item, index) => ({ item, index }))
+          .filter(({ item }) => {
+            const q = filters.query.value.trim().toLowerCase();
+            const uni = filters.university.value.trim();
+            const sub = filters.subject.value.trim();
+            const tag = filters.tag.value.trim();
+            const year = filters.year.value.trim();
+            if (q && !(`${item.id} ${item.title}`.toLowerCase().includes(q))) return false;
+            if (uni && item.university !== uni) return false;
+            if (sub && item.subject !== sub) return false;
+            if (tag && !(item.tags || []).includes(tag)) return false;
+            if (year && String(item.year) !== year) return false;
+            return true;
+          });
+      }
+
+      function renderList() {
+        const entries = currentFiltered();
+        rowsEl.innerHTML = '';
+        entries.forEach(({ item, index }) => {
+          const tr = document.createElement('tr');
+          if (index === state.selectedIndex) tr.className = 'active';
+          tr.innerHTML = `<td>${item.id ?? ''}</td><td>${item.university ?? ''}</td><td>${item.subject ?? ''}</td><td>${item.year ?? ''}</td><td>${item.difficulty ?? ''}</td>`;
+          tr.addEventListener('click', () => {
+            state.selectedIndex = index;
+            renderList();
+            loadForm();
+          });
+          rowsEl.appendChild(tr);
+        });
+      }
+
+      function loadForm() {
+        const item = state.items[state.selectedIndex];
+        if (!item) return;
+        formEl.id.value = item.id ?? '';
+        formEl.university.value = item.university ?? '';
+        formEl.group.value = item.group ?? '';
+        formEl.subject.value = item.subject ?? '';
+        formEl.year.value = item.year ?? '';
+        formEl.section.value = item.section ?? '';
+        formEl.title.value = item.title ?? '';
+        formEl.tags.value = (item.tags || []).join(',');
+        formEl.difficulty.value = item.difficulty ?? 3;
+        formEl.timeMin.value = item.timeMin ?? 20;
+        formEl.sourceLabel.value = item.source?.label ?? 'mathexamtest';
+        formEl.sourceUrl.value = item.source?.url ?? 'https://';
+        formEl.sheetType.value = item.sheet?.type ?? 'html';
+        formEl.sheetPath.value = item.sheet?.path ?? '';
+      }
+
+      function saveCurrent(event) {
+        event.preventDefault();
+        const idx = state.selectedIndex;
+        if (idx < 0) return;
+        state.items[idx] = {
+          id: formEl.id.value.trim(),
+          university: formEl.university.value.trim(),
+          group: formEl.group.value.trim(),
+          subject: formEl.subject.value.trim(),
+          year: Number(formEl.year.value),
+          section: formEl.section.value.trim(),
+          title: formEl.title.value.trim(),
+          tags: formEl.tags.value.split(',').map((v) => v.trim()).filter(Boolean),
+          difficulty: Number(formEl.difficulty.value),
+          timeMin: Number(formEl.timeMin.value),
+          source: { label: formEl.sourceLabel.value.trim(), url: formEl.sourceUrl.value.trim() },
+          sheet: { type: formEl.sheetType.value.trim() || 'html', path: formEl.sheetPath.value.trim() },
+        };
+        renderList();
+        showValidation(validateAll(state.items));
+      }
+
+      function createNewItem() {
+        const tmpl = {
+          id: createId({ university: 'new', year: new Date().getFullYear(), subject: 'MathIA', section: '第1問' }),
+          university: '大学名',
+          group: '国公立',
+          subject: 'MathIA',
+          year: new Date().getFullYear(),
+          section: '第1問',
+          title: '大学名 年度 教科 大問',
+          tags: [],
+          difficulty: 3,
+          timeMin: 20,
+          source: { label: 'mathexamtest', url: 'https://' },
+          sheet: { type: 'html', path: '' },
+        };
+        state.items.unshift(tmpl);
+        state.selectedIndex = 0;
+        renderList();
+        loadForm();
+      }
+
+      function deleteCurrent() {
+        if (state.selectedIndex < 0) return;
+        const target = state.items[state.selectedIndex];
+        if (!confirm(`削除しますか？\n${target.id}`)) return;
+        state.items.splice(state.selectedIndex, 1);
+        state.selectedIndex = Math.max(0, state.selectedIndex - 1);
+        renderList();
+        loadForm();
+      }
+
+      function regenerateId() {
+        formEl.id.value = createId({
+          university: formEl.university.value,
+          year: formEl.year.value,
+          subject: formEl.subject.value,
+          section: formEl.section.value,
+        });
+      }
+
+      function createId({ university, year, subject, section }) {
+        const uni = normalize(university || 'univ');
+        const sec = normalize(String(section || 'q1').replace('第', '').replace('問', ''));
+        return `${uni}-${year || 'yyyy'}-${normalize(subject || 'math')}-${sec}`;
+      }
+
+      function normalize(text) {
+        return String(text)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'x';
+      }
+
+      function validateAll(items) {
+        const errors = [];
+        const idMap = new Map();
+        items.forEach((item, i) => {
+          const p = `#${i + 1}(${item.id || 'no-id'})`;
+          const required = ['id', 'university', 'group', 'subject', 'year', 'section', 'title', 'difficulty', 'timeMin'];
+          required.forEach((k) => { if (item[k] === undefined || item[k] === null || item[k] === '') errors.push(`${p}: ${k} は必須`); });
+          if (!Array.isArray(item.tags)) errors.push(`${p}: tags は配列`);
+          if (typeof item.year !== 'number' || Number.isNaN(item.year)) errors.push(`${p}: year は数値`);
+          if (typeof item.difficulty !== 'number' || item.difficulty < 1 || item.difficulty > 5) errors.push(`${p}: difficulty は1-5`);
+          if (typeof item.timeMin !== 'number' || item.timeMin <= 0) errors.push(`${p}: timeMin は正の数`);
+          const url = item.source?.url;
+          if (typeof url !== 'string' || !/^https?:\/\//.test(url)) errors.push(`${p}: source.url が不正`);
+
+          if (item.id) idMap.set(item.id, (idMap.get(item.id) || 0) + 1);
+        });
+        for (const [id, count] of idMap.entries()) {
+          if (count > 1) errors.push(`ID重複: ${id} (${count}件)`);
+        }
+        return errors;
+      }
+
+      function showValidation(errors) {
+        if (errors.length === 0) {
+          statusEl.textContent = '検証OK: 問題は見つかりませんでした。';
+          return;
+        }
+        statusEl.textContent = `検証エラー ${errors.length} 件\n` + errors.join('\n');
+      }
+
+      function exportJson() {
+        const errors = validateAll(state.items);
+        if (errors.length) {
+          showValidation(errors);
+          return;
+        }
+        const blob = new Blob([JSON.stringify(state.items, null, 2) + '\n'], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'problems.json';
+        a.click();
+        URL.revokeObjectURL(url);
+        statusEl.textContent = 'problems.json を保存しました。';
+      }
+    </script>
+  </body>
+</html>
